@@ -1,0 +1,18 @@
+# Milan BikeMi & Zone Demographics Pipeline (MongoDB)
+
+Data Management project pipeline that ingests Comune di Milano BikeMi station data and demographic/territorial data for Milan's 9 Municipi (`1`–`9`), transforms and aggregates metrics by zone (`zd_attuale`), loads collections into MongoDB (`milan_bikemi_db`), runs a `$lookup` join, and exports an enriched zone dataset.
+
+## Data Sources
+1. **Source 1:** Comune di Milano Open Data (`dati.comune.milano.it`) — BikeMi stations/stalli dataset (`raw/source1_bikemi_stazioni.csv`).
+2. **Source 2:** External demographic & territorial reference for Milan's 9 Municipi (`raw/source2_milan_zones.csv`), fetched via `fetch_source2.py`.
+
+## Project Structure
+- `fetch_source2.py` — Fetches and parses zone-level demographic/area data (`1`–`9`) into `raw/source2_milan_zones.csv`.
+- `transformation/transform_data.py` — Cleans both sources, aggregates BikeMi stations/stalli by `zd_attuale` (`1`–`9`), and computes per-capita/area ratios.
+- `mongodb/mongo_pipeline.py` — Reloads `zones_summary` and `zones_info` in MongoDB (`milan_bikemi_db`), runs CRUD verification and `$lookup` aggregation, and writes the joined CSV.
+- `run_project.py` — End-to-end runner that produces `output/bikemi_zones_enriched.csv`.
+
+## How to Run
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt

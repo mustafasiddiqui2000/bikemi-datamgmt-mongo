@@ -9,127 +9,97 @@ from pymongo.errors import PyMongoError
 
 def get_database():
     mongo_uri = os.getenv("MONGO_URI", "mongodb://localhost:27017")
-    db_name = os.getenv("MONGO_DB_NAME", "bikemi_db")
+    db_name = os.getenv("MONGO_DB_NAME", "milan_bikemi_db")
     client = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
     client.admin.command("ping")
     return client[db_name]
 
 
-def query_zone_capacity_summary(collection) -> list[dict]:
-    """Aggregate total docks (stalli), station count, and mean stalli per zone."""
+def query_zone_capacity_summary(summary_col) -> list[dict]:
+    """Summarize total docks (total_stalli), stations_count, and avg_stalli_per_station per zone."""
     pipeline = [
-        {
-            "$match": {
-                "zd_attuale": {"$ne": None},
-                "stalli": {"$type": "number"},
-            }
-        },
-        {
-            "$group": {
-                "_id": "$zd_attuale",
-                "stations_count": {"$sum": 1},
-                "total_stalli": {"$sum": "$stalli"},
-                "avg_stalli_per_station": {"$avg": "$stalli"},
-            }
-        },
-        {"$sort": {"total_stalli": -1}},
+        {"$match": {"zd_attuale": {"$gte": 1, "$lte": 9}}},
         {
             "$project": {
                 "_id": 0,
-                "zone_id": "$_id",
+                "zd_attuale": 1,
                 "stations_count": 1,
                 "total_stalli": 1,
                 "avg_stalli_per_station": {"$round": ["$avg_stalli_per_station", 2]},
             }
         },
-    ]
-    return list(collection.aggregate(pipeline))
-
-
-def query_top_zones_by_docks(collection, limit: int = 5) -> list[dict]:
-    """Return top N zones ranked by total docking slots (stalli)."""
-    pipeline = [
-        {
-            "$match": {
-                "zd_attuale": {"$ne": None},
-                "stalli": {"$type": "number"},
-            }
-        },
-        {
-            "$group": {
-                "_id": "$zd_attuale",
-                "total_stalli": {"$sum": "$stalli"},
-                "stations_count": {"$sum": 1},
-            }
-        },
         {"$sort": {"total_stalli": -1}},
-        {"$limit": limit},
+    ]
+    return list(summary_col.aggregate(pipeline))
+
+
+def query_top_zones_by_docks(summary_col, limit: int = 5) -> list[dict]:
+    """Return top N zones ranked by total_stalli."""
+    pipeline = [
+        {"$match": {"zd_attuale": {"$gte": 1, "$lte": 9}}},
         {
             "$project": {
                 "_id": 0,
-                "zone_id": "$_id",
+                "zd_attuale": 1,
                 "total_stalli": 1,
                 "stations_count": 1,
             }
         },
+        {"$sort": {"total_stalli": -1}},
+        {"$limit": limit},
     ]
-    return list(collection.aggregate(pipeline))
+    return list(summary_col.aggregate(pipeline))
 
 
 def query_zone_demographics_vs_capacity(
-    stations_col, zones_collection_name: str = "zones"
+    info_col, summary_collection_name: str = "zones_summary"
 ) -> list[dict]:
-    """Cross-source aggregation joining stations capacity (stalli) with zone demographics."""
+    """Cross-source aggregation joining zones_info with zones_summary on zd_attuale."""
     pipeline = [
-        {
-            "$match": {
-                "zd_attuale": {"$ne": None},
-                "stalli": {"$type": "number"},
-            }
-        },
-        {
-            "$group": {
-                "_id": "$zd_attuale",
-                "stations_count": {"$sum": 1},
-                "total_stalli": {"$sum": "$stalli"},
-            }
-        },
+        {"$match": {"zd_attuale": {"$gte": 1, "$lte": 9}}},
         {
             "$lookup": {
-                "from": zones_collection_name,
-                "localField": "_id",
+                "from": summary_collection_name,
+                "localField": "zd_attuale",
                 "foreignField": "zd_attuale",
-                "as": "zone_info",
+                "as": "bike_stats",
             }
         },
         {
             "$unwind": {
-                "path": "$zone_info",
+                "path": "$bike_stats",
                 "preserveNullAndEmptyArrays": True,
             }
         },
         {
             "$project": {
                 "_id": 0,
-                "zone_id": "$_id",
-                "stations_count": 1,
-                "total_stalli": 1,
-                "population": "$zone_info.popolazione",
-                "area_km2": "$zone_info.area_km2",
-                "docks_per_1000_residents": {
+                "zd_attuale": 1,
+                "municipio_name": 1,
+                "population_2024": 1,
+                "area_km2": 1,
+                "pop_density_per_km2": 1,
+                "stations_count": {"$ifNull": ["$bike_stats.stations_count", 0]},
+                "total_stalli": {"$ifNull": ["$bike_stats.total_stalli", 0]},
+                "docks_per_10k_pop": {
                     "$cond": [
                         {
                             "$and": [
-                                {"$gt": ["$zone_info.popolazione", 0]},
-                                {"$ne": ["$zone_info.popolazione", None]},
+                                {"$gt": ["$population_2024", 0]},
+                                {"$ne": ["$population_2024", None]},
                             ]
                         },
                         {
                             "$round": [
                                 {
                                     "$multiply": [
-                                        {"$divide": ["$total_stalli", "$zone_info.popolazione"]},
-                                        1000,
+                                        {
+                                            "$divide": [
+                                                {"$ifNull": ["$bike_stats.total_stalli", 0]},
+                                                "$population_2024",
+                                            ]
+                                        },
+                                        10000,
                                     ]
                                 },
                                 2,
@@ -142,38 +112,40 @@ def query_zone_demographics_vs_capacity(
         },
         {"$sort": {"total_stalli": -1}},
     ]
-    return list(stations_col.aggregate(pipeline))
+    return list(info_col.aggregate(pipeline))
 
 
 def main() -> None:
-    out_dir = Path("outputs")
+    out_dir = Path("output")
     out_dir.mkdir(exist_ok=True)
-    collection_name = os.getenv("MONGO_COLLECTION_NAME", "stations")
-    zones_col_name = os.getenv("MONGO_ZONES_COLLECTION_NAME", "zones")
+    summary_col_name = os.getenv("MONGO_SUMMARY_COLLECTION", "zones_summary")
+    info_col_name = os.getenv("MONGO_INFO_COLLECTION", "zones_info")
 
     try:
         db = get_database()
-        collection = db[collection_name]
+        summary_col = db[summary_col_name]
+        info_col = db[info_col_name]
 
-        zone_summary = query_zone_capacity_summary(collection)
-        top_zones = query_top_zones_by_docks(collection, limit=5)
-        cross_source = query_zone_demographics_vs_capacity(collection, zones_col_name)
+        zone_summary = query_zone_capacity_summary(summary_col)
+        top_zones = query_top_zones_by_docks(summary_col, limit=5)
+        cross_source = query_zone_demographics_vs_capacity(info_col, summary_col_name)
 
         results = {
             "status": "ok",
-            "collection": collection_name,
-            "zones_collection": zones_col_name,
+            "database": db.name,
+            "summary_collection": summary_col_name,
+            "info_collection": info_col_name,
             "zone_capacity_summary": zone_summary,
             "top_5_zones_by_stalli": top_zones,
             "zone_demographics_vs_capacity": cross_source,
         }
-        print(f"Fetched {len(zone_summary)} zone summaries from MongoDB.")
+        print(f"Fetched {len(zone_summary)} zone summaries from {db.name}.")
 
     except PyMongoError as exc:
         results = {
             "status": "mongodb_unavailable",
             "error": str(exc),
-            "hint": "Start MongoDB (or set MONGO_URI) and ensure 'stations' and 'zones' collections are loaded.",
+            "hint": "Start MongoDB (or set MONGO_URI) and run run_project.py first to populate milan_bikemi_db.",
             "zone_capacity_summary": [],
             "top_5_zones_by_stalli": [],
             "zone_demographics_vs_capacity": [],

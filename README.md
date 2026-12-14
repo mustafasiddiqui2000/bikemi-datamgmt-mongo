@@ -19,3 +19,10 @@ Data Management project pipeline that ingests Comune di Milano BikeMi station da
 ## Team Modules (Validation & MongoDB Queries)
 * **Data Validation (`validate_data.py`):** Validates input CSV files (missing values, duplicate IDs, zone codes `1`–`9`, and dock counts `stalli`), generating `outputs/validation_report.json`.
 * **MongoDB Aggregations (`mongodb_queries.py`):** Runs aggregation pipelines on the `stations` collection to summarize docks (`stalli`) and stations per zone, saving results to `outputs/mongodb_query_results.json`.
+## Environment Variables & Cross-Source Aggregation
+* `MONGO_URI` (default: `mongodb://localhost:27017`)
+* `MONGO_DB_NAME` (default: `bikemi_db`)
+* `MONGO_COLLECTION_NAME` (default: `stations`)
+* `MONGO_ZONES_COLLECTION_NAME` (default: `zones`)
+
+`mongodb_queries.py` now includes `query_zone_demographics_vs_capacity`, joining station capacity (`stalli`) with zone demographics (`popolazione`, `area_km2`) by `zd_attuale` and computing `docks_per_1000_residents`.

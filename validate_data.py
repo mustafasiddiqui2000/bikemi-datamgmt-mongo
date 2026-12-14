@@ -1,142 +1,88 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import pandas as pd
 
+BASE_DIR = Path(__file__).resolve().parent
+RAW_DIR = BASE_DIR / "raw"
+OUTPUT_DIR = BASE_DIR / "output"
 
-def find_column(df: pd.DataFrame, candidates: list[str]) -> str | None:
-    """Return the first matching column name (exact first, then case-insensitive substring)."""
-    for col in candidates:
-        if col in df.columns:
-            return col
-    lower_map = {c.lower(): c for c in df.columns}
-    for cand in candidates:
-        c_low = cand.lower()
-        if c_low in lower_map:
-            return lower_map[c_low]
-        for col_low, orig_col in lower_map.items():
-            if c_low in col_low:
-                return orig_col
-    return None
+SOURCE1_CSV = RAW_DIR / "source1_bikemi_stazioni.csv"
+SOURCE2_CSV = RAW_DIR / "source2_milan_zones.csv"
+REPORT_JSON = OUTPUT_DIR / "validation_report.json"
 
 
-def validate_stations_csv(path: Path) -> dict:
+def validate_csv(path: Path, name: str, required_cols: list[str]) -> dict:
+    if not path.exists():
+        return {
+            "dataset": name,
+            "path": str(path),
+            "exists": False,
+            "status": "missing_file",
+            "row_count": 0,
+            "missing_columns": required_cols,
+            "null_counts": {},
+        }
+
     df = pd.read_csv(path)
-    zone_col = find_column(df, ["zd_attuale", "zone_id", "zona", "municipio"])
-    stalli_col = find_column(df, ["stalli", "total_stalli", "docks", "capacity"])
-    id_col = find_column(df, ["id_amat", "station_id", "id", "codice"])
+    missing_cols = [col for col in required_cols if col not in df.columns]
+    null_counts = {col: int(df[col].isna().sum()) for col in df.columns if df[col].isna().any()}
 
-    report: dict = {
-        "file": str(path),
-        "rows_count": int(len(df)),
-        "columns_found": {
-            "zone_col": zone_col,
-            "stalli_col": stalli_col,
-            "id_col": id_col,
-        },
-        "missing_values_per_column": {
-            col: int(cnt) for col, cnt in df.isna().sum().items() if cnt > 0
-        },
-        "duplicate_ids": 0,
-        "invalid_zones": [],
-        "negative_stalli_rows": 0,
-    }
-
-    if id_col:
-        report["duplicate_ids"] = int(df[id_col].duplicated().sum())
-
-    if zone_col:
-        zones_numeric = pd.to_numeric(df[zone_col], errors="coerce")
-        valid_mask = zones_numeric.isin(range(1, 10))
-        invalid_vals = sorted(
-            df.loc[~valid_mask, zone_col].dropna().astype(str).unique().tolist()
+    zone_issues: dict[str, int] = {}
+    if "zd_attuale" in df.columns:
+        zones_num = pd.to_numeric(df["zd_attuale"], errors="coerce")
+        zone_issues["non_numeric_zd_attuale"] = int(zones_num.isna().sum())
+        zone_issues["out_of_range_zd_attuale_1_to_9"] = int(
+            (~zones_num.between(1, 9, inclusive="both")).sum()
         )
-        report["invalid_zones"] = invalid_vals
 
-    if stalli_col:
-        stalli_numeric = pd.to_numeric(df[stalli_col], errors="coerce")
-        report["negative_stalli_rows"] = int((stalli_numeric < 0).sum())
+    numeric_checks: dict[str, int] = {}
+    for col in ("stalli", "population_2024", "area_km2"):
+        if col in df.columns:
+            vals = pd.to_numeric(df[col], errors="coerce")
+            numeric_checks[f"{col}_negative_or_zero"] = int((vals <= 0).sum())
 
-    return report
-
-
-def validate_zones_csv(path: Path) -> dict:
-    df = pd.read_csv(path)
-    zone_col = find_column(df, ["zd_attuale", "zone_id", "zona", "municipio"])
-    pop_col = find_column(df, ["popolazione", "population", "pop", "abitanti"])
-    area_col = find_column(df, ["area_km2", "area", "superficie"])
-
-    report: dict = {
-        "file": str(path),
-        "rows_count": int(len(df)),
-        "columns_found": {
-            "zone_col": zone_col,
-            "pop_col": pop_col,
-            "area_col": area_col,
-        },
-        "missing_values_per_column": {
-            col: int(cnt) for col, cnt in df.isna().sum().items() if cnt > 0
-        },
-        "duplicate_zones": 0,
-        "missing_milan_zones_1_to_9": [],
+    status = "ok" if not missing_cols and len(df) > 0 else "warning"
+    return {
+        "dataset": name,
+        "path": str(path),
+        "exists": True,
+        "status": status,
+        "row_count": int(len(df)),
+        "columns": list(df.columns),
+        "missing_columns": missing_cols,
+        "null_counts": null_counts,
+        "zone_checks": zone_issues,
+        "numeric_checks": numeric_checks,
     }
-
-    if zone_col:
-        zones_numeric = pd.to_numeric(df[zone_col], errors="coerce").dropna().astype(int)
-        report["duplicate_zones"] = int(zones_numeric.duplicated().sum())
-        present_set = set(zones_numeric.tolist())
-        report["missing_milan_zones_1_to_9"] = [
-            z for z in range(1, 10) if z not in present_set
-        ]
-
-    return report
 
 
 def main() -> None:
-    data_dir = Path("data")
-    out_dir = Path("outputs")
-    out_dir.mkdir(exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Adjust filenames if your raw files in data/ have different names
-    stations_candidates = [
-        data_dir / "bikemi_stazioni.csv",
-        data_dir / "stazioni_bikemi.csv",
-    ]
-    zones_candidates = [
-        data_dir / "milan_zones_demographics.csv",
-        data_dir / "zones_population.csv",
-        data_dir / "bikemi_zones_enriched.csv",
-    ]
+    source1_report = validate_csv(
+        SOURCE1_CSV,
+        "source1_bikemi_stazioni",
+        required_cols=["zd_attuale", "stalli"],
+    )
+    source2_report = validate_csv(
+        SOURCE2_CSV,
+        "source2_milan_zones",
+        required_cols=["zd_attuale", "population_2024", "area_km2"],
+    )
 
-    summary: dict = {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "stations_validation": None,
-        "zones_validation": None,
+    report = {
+        "source1": source1_report,
+        "source2": source2_report,
     }
 
-    stations_file = next((p for p in stations_candidates if p.exists()), None)
-    if stations_file:
-        summary["stations_validation"] = validate_stations_csv(stations_file)
-    else:
-        summary["stations_validation"] = {
-            "status": "skipped",
-            "reason": "No stations CSV found in data/ (checked bikemi_stazioni.csv)",
-        }
-
-    zones_file = next((p for p in zones_candidates if p.exists()), None)
-    if zones_file:
-        summary["zones_validation"] = validate_zones_csv(zones_file)
-    else:
-        summary["zones_validation"] = {
-            "status": "skipped",
-            "reason": "No zones CSV found in data/",
-        }
-
-    out_path = out_dir / "validation_report.json"
-    out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"Validation report written to: {out_path.resolve()}")
+    REPORT_JSON.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"Validation report written to: {REPORT_JSON}")
+    print(
+        f"Source 1 rows: {source1_report['row_count']} ({source1_report['status']}) | "
+        f"Source 2 rows: {source2_report['row_count']} ({source2_report['status']})"
+    )
 
 
 if __name__ == "__main__":
